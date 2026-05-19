@@ -1,0 +1,869 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+    <title>Image Scraper</title>
+</head>
+<body>
+    <div class="shell">
+        <header class="app-header">
+            <div>
+                <p class="eyebrow">Image collector</p>
+                <h1>Image Scraper</h1>
+            </div>
+            <div class="total-badge">
+                <span id="totalCount">{{ stats.total }}</span>
+                <small>images</small>
+            </div>
+        </header>
+
+        {% with messages = get_flashed_messages(with_categories=true) %}
+            <div class="alerts" id="alerts" {% if not messages %}hidden{% endif %}>
+                {% for category, message in messages %}
+                    <p class="alert {{ category }}">{{ message }}</p>
+                {% endfor %}
+            </div>
+        {% endwith %}
+
+        <main class="workspace">
+            <aside class="sidebar">
+            <section class="control-panel" aria-labelledby="scrape-title">
+                <div class="panel-heading">
+                    <h2 id="scrape-title">Scrape setup</h2>
+                </div>
+
+                <form
+                    method="POST"
+                    action="{{ url_for('main.start_scrape') }}"
+                    class="scrape-form"
+                    id="scrapeForm"
+                    data-status-url="{{ url_for('main.scrape_status', job_id='__JOB_ID__') }}"
+                    data-download-selected-url="{{ url_for('main.download_selected_images') }}"
+                >
+                    <label class="field field-wide" for="urlLink">
+                        <span>Target URL</span>
+                        <input
+                            id="urlLink"
+                            type="url"
+                            name="urlLink"
+                            placeholder="https://example.com/gallery"
+                            value="{{ filters.urlLink }}"
+                            required
+                        >
+                    </label>
+
+                    <div class="number-grid">
+                        <label class="field" for="maxImages">
+                            <span>Collect</span>
+                            <input
+                                id="maxImages"
+                                type="text"
+                                name="maxImages"
+                                list="imageLimitOptions"
+                                inputmode="numeric"
+                                placeholder="ALL or 500"
+                                value="{{ filters.maxImages or 'ALL' }}"
+                            >
+                            <datalist id="imageLimitOptions">
+                                <option value="ALL"></option>
+                                <option value="60"></option>
+                                <option value="150"></option>
+                                <option value="500"></option>
+                                <option value="1000"></option>
+                            </datalist>
+                        </label>
+                        <label class="field" for="minWidth">
+                            <span>Min width</span>
+                            <input id="minWidth" type="number" name="minWidth" min="0" max="8000" value="{{ filters.minWidth }}">
+                        </label>
+                        <label class="field" for="minHeight">
+                            <span>Min height</span>
+                            <input id="minHeight" type="number" name="minHeight" min="0" max="8000" value="{{ filters.minHeight }}">
+                        </label>
+                        <label class="field" for="scrollRounds">
+                            <span>Scrolls</span>
+                            <input
+                                id="scrollRounds"
+                                type="text"
+                                name="scrollRounds"
+                                list="scrollRoundOptions"
+                                inputmode="numeric"
+                                placeholder="ALL or 40"
+                                value="{{ filters.scrollRounds or 'ALL' }}"
+                            >
+                            <datalist id="scrollRoundOptions">
+                                <option value="ALL"></option>
+                                <option value="10"></option>
+                                <option value="30"></option>
+                                <option value="60"></option>
+                                <option value="100"></option>
+                            </datalist>
+                        </label>
+                    </div>
+
+                    <fieldset class="format-picker">
+                        <legend>Formats</legend>
+                        <div>
+                            {% for value, label in formats %}
+                                <label class="format-chip">
+                                    <input
+                                        type="checkbox"
+                                        name="formats"
+                                        value="{{ value }}"
+                                        {% if value in filters.formats %}checked{% endif %}
+                                    >
+                                    <span>{{ label }}</span>
+                                </label>
+                            {% endfor %}
+                        </div>
+                    </fieldset>
+
+                    <div class="toggle-grid">
+                        <label class="switch-line">
+                            <input type="checkbox" name="includeBackgrounds" {% if filters.includeBackgrounds %}checked{% endif %}>
+                            <span>CSS backgrounds</span>
+                        </label>
+                        <label class="switch-line">
+                            <input type="checkbox" name="sameDomain" {% if filters.sameDomain %}checked{% endif %}>
+                            <span>Same domain</span>
+                        </label>
+                        <label class="switch-line">
+                            <input type="checkbox" name="appendResults" {% if filters.appendResults %}checked{% endif %}>
+                            <span>Append results</span>
+                        </label>
+                    </div>
+
+                    <div class="action-row">
+                        <button type="submit" class="button primary" id="scrapeButton">Search images</button>
+                        {% if images %}
+                            <a class="button secondary" id="downloadButton" href="{{ url_for('main.download_images') }}">Download ZIP</a>
+                            <a class="button secondary export-button" id="exportJsonButton" href="{{ url_for('main.export_json') }}">JSON</a>
+                            <a class="button secondary export-button" id="exportCsvButton" href="{{ url_for('main.export_csv') }}">CSV</a>
+                        {% else %}
+                            <a class="button secondary disabled" id="downloadButton" href="{{ url_for('main.download_images') }}" aria-disabled="true">Download ZIP</a>
+                            <a class="button secondary disabled export-button" id="exportJsonButton" href="{{ url_for('main.export_json') }}" aria-disabled="true">JSON</a>
+                            <a class="button secondary disabled export-button" id="exportCsvButton" href="{{ url_for('main.export_csv') }}" aria-disabled="true">CSV</a>
+                        {% endif %}
+                    </div>
+                    <p class="live-status" id="liveStatus" aria-live="polite">Ready.</p>
+                    <div class="progress-track" id="progressTrack" aria-hidden="true" hidden>
+                        <span></span>
+                    </div>
+                </form>
+
+                <form action="{{ url_for('main.clear_images') }}" method="POST" class="clear-form">
+                    <button type="submit" class="text-button">Clear results</button>
+                </form>
+            </section>
+
+            <aside class="metrics" aria-label="Scrape summary">
+                <article>
+                    <span>Total</span>
+                    <strong id="metricTotal">{{ stats.total }}</strong>
+                </article>
+                <article>
+                    <span>Hosts</span>
+                    <strong id="metricHosts">{{ stats.hosts }}</strong>
+                </article>
+                <article>
+                    <span>Formats</span>
+                    <strong id="metricFormats">{{ stats.formats }}</strong>
+                </article>
+                <article>
+                    <span>Large</span>
+                    <strong id="metricLarge">{{ stats.large }}</strong>
+                </article>
+            </aside>
+
+            </aside>
+
+            <section class="results-section" aria-labelledby="results-title">
+            <div class="results-header">
+                <div>
+                    <p class="eyebrow">Gallery</p>
+                    <h2 id="results-title">Results</h2>
+                </div>
+                <div class="host-list" id="hostList" aria-label="Top hosts" {% if not stats.top_hosts %}hidden{% endif %}>
+                    {% for host, count in stats.top_hosts %}
+                        <span>{{ host }} <strong>{{ count }}</strong></span>
+                    {% endfor %}
+                </div>
+            </div>
+
+            <div class="gallery-toolbar" aria-label="Gallery tools">
+                <label class="field search-field" for="gallerySearch">
+                    <span>Search results</span>
+                    <input id="gallerySearch" type="search" placeholder="Host, format, size, URL, alt text">
+                </label>
+                <label class="field compact-field" for="sortMode">
+                    <span>Sort</span>
+                    <select id="sortMode">
+                        <option value="newest">Newest</option>
+                        <option value="largest">Largest</option>
+                        <option value="smallest">Smallest</option>
+                        <option value="format">Format</option>
+                        <option value="host">Host</option>
+                    </select>
+                </label>
+                <label class="field compact-field" for="densityMode">
+                    <span>Density</span>
+                    <select id="densityMode">
+                        <option value="comfortable">Comfortable</option>
+                        <option value="compact">Compact</option>
+                        <option value="large">Large</option>
+                    </select>
+                </label>
+                <label class="field compact-field" for="formatFilter">
+                    <span>Format</span>
+                    <select id="formatFilter">
+                        <option value="">All formats</option>
+                    </select>
+                </label>
+                <label class="field host-filter" for="hostFilter">
+                    <span>Host</span>
+                    <select id="hostFilter">
+                        <option value="">All hosts</option>
+                    </select>
+                </label>
+                <div class="selection-actions" aria-label="Selection actions">
+                    <button type="button" class="button secondary" id="selectVisibleButton">Select page</button>
+                    <button type="button" class="button secondary" id="clearSelectionButton">Clear</button>
+                    <button type="button" class="button secondary" id="copyUrlsButton">Copy URLs</button>
+                    <button type="button" class="button primary" id="downloadSelectedButton">Download selected</button>
+                </div>
+                <p class="selection-status" id="selectionStatus">0 selected</p>
+            </div>
+
+            <div class="gallery-controls" id="galleryControls" aria-label="Gallery pagination">
+                <label class="field compact-field" for="pageSize">
+                    <span>Show</span>
+                    <select id="pageSize" name="pageSize">
+                        <option value="10">10</option>
+                        <option value="50" selected>50</option>
+                        <option value="100">100</option>
+                        <option value="all">All</option>
+                    </select>
+                </label>
+                <div class="pager">
+                    <button type="button" class="button secondary icon-button" id="prevPage" aria-label="Previous page">
+                        <svg aria-hidden="true" viewBox="0 0 24 24">
+                            <path d="M15 5L8 12L15 19"></path>
+                        </svg>
+                    </button>
+                    <span id="pageInfo">No images</span>
+                    <button type="button" class="button secondary icon-button" id="nextPage" aria-label="Next page">
+                        <svg aria-hidden="true" viewBox="0 0 24 24">
+                            <path d="M9 5L16 12L9 19"></path>
+                        </svg>
+                    </button>
+                </div>
+            </div>
+
+            <div class="image-grid" id="imageGrid"></div>
+            <div class="empty-state" id="emptyState" {% if images %}hidden{% endif %}>
+                <h3>No images yet</h3>
+                <p>Ready for the first run.</p>
+            </div>
+            </section>
+        </main>
+    </div>
+
+    <dialog class="preview-modal" id="previewModal">
+        <div class="preview-shell">
+            <button type="button" class="modal-close" id="closePreview" aria-label="Close preview">
+                <svg aria-hidden="true" viewBox="0 0 24 24">
+                    <path d="M6 6L18 18M18 6L6 18"></path>
+                </svg>
+            </button>
+            <div class="preview-stage">
+                <img id="previewImage" alt="">
+            </div>
+            <aside class="preview-details">
+                <p class="eyebrow">Preview</p>
+                <h2 id="previewTitle">Image details</h2>
+                <dl id="previewMeta"></dl>
+                <div class="preview-actions">
+                    <a class="button primary" id="previewOpen" target="_blank" rel="noopener noreferrer">Open source</a>
+                    <button type="button" class="button secondary" id="previewCopy">Copy URL</button>
+                </div>
+            </aside>
+        </div>
+    </dialog>
+
+    <script id="initialImages" type="application/json">{{ images|tojson }}</script>
+    <script id="activeJob" type="application/json">{{ active_job_id|tojson }}</script>
+    <script>
+        const form = document.getElementById("scrapeForm");
+        const scrapeButton = document.getElementById("scrapeButton");
+        const downloadButton = document.getElementById("downloadButton");
+        const exportJsonButton = document.getElementById("exportJsonButton");
+        const exportCsvButton = document.getElementById("exportCsvButton");
+        const imageGrid = document.getElementById("imageGrid");
+        const emptyState = document.getElementById("emptyState");
+        const alerts = document.getElementById("alerts");
+        const liveStatus = document.getElementById("liveStatus");
+        const hostList = document.getElementById("hostList");
+        const totalCount = document.getElementById("totalCount");
+        const metricTotal = document.getElementById("metricTotal");
+        const metricHosts = document.getElementById("metricHosts");
+        const metricFormats = document.getElementById("metricFormats");
+        const metricLarge = document.getElementById("metricLarge");
+        const pageSize = document.getElementById("pageSize");
+        const prevPage = document.getElementById("prevPage");
+        const nextPage = document.getElementById("nextPage");
+        const pageInfo = document.getElementById("pageInfo");
+        const progressTrack = document.getElementById("progressTrack");
+        const gallerySearch = document.getElementById("gallerySearch");
+        const sortMode = document.getElementById("sortMode");
+        const densityMode = document.getElementById("densityMode");
+        const formatFilter = document.getElementById("formatFilter");
+        const hostFilter = document.getElementById("hostFilter");
+        const selectVisibleButton = document.getElementById("selectVisibleButton");
+        const clearSelectionButton = document.getElementById("clearSelectionButton");
+        const copyUrlsButton = document.getElementById("copyUrlsButton");
+        const downloadSelectedButton = document.getElementById("downloadSelectedButton");
+        const selectionStatus = document.getElementById("selectionStatus");
+        const previewModal = document.getElementById("previewModal");
+        const previewImage = document.getElementById("previewImage");
+        const previewTitle = document.getElementById("previewTitle");
+        const previewMeta = document.getElementById("previewMeta");
+        const previewOpen = document.getElementById("previewOpen");
+        const previewCopy = document.getElementById("previewCopy");
+        const closePreview = document.getElementById("closePreview");
+        const imagesByUrl = new Map();
+        const selectedUrls = new Set();
+        let pollTimer = null;
+        let currentPage = 1;
+        let currentVisibleImages = [];
+
+        function parseJsonScript(id, fallback) {
+            const node = document.getElementById(id);
+            if (!node) return fallback;
+
+            try {
+                return JSON.parse(node.textContent) ?? fallback;
+            } catch {
+                return fallback;
+            }
+        }
+
+        function setRunning(isRunning) {
+            form.classList.toggle("is-running", isRunning);
+            scrapeButton.disabled = isRunning;
+            scrapeButton.textContent = isRunning ? "Scraping..." : "Search images";
+            progressTrack.hidden = !isRunning;
+        }
+
+        function setDownloadEnabled(enabled) {
+            for (const button of [downloadButton, exportJsonButton, exportCsvButton]) {
+                button.classList.toggle("disabled", !enabled);
+                button.setAttribute("aria-disabled", enabled ? "false" : "true");
+            }
+        }
+
+        function showAlert(message, category = "success") {
+            alerts.hidden = false;
+            alerts.replaceChildren();
+            const alert = document.createElement("p");
+            alert.className = `alert ${category}`;
+            alert.textContent = message;
+            alerts.append(alert);
+        }
+
+        function imageSizeLabel(image) {
+            return image.width && image.height ? `${image.width} x ${image.height}` : "Unknown size";
+        }
+
+        function imagePixels(image) {
+            return Number(image.width || 0) * Number(image.height || 0);
+        }
+
+        function imageLabel(image) {
+            const host = image.host || "Unknown host";
+            const format = image.format || "UNKNOWN";
+            const size = imageSizeLabel(image);
+            return `${format} - ${size} - ${host}`;
+        }
+
+        function createImageCard(image) {
+            const card = document.createElement("article");
+            card.className = "image-card";
+            card.dataset.url = image.url;
+
+            const select = document.createElement("label");
+            select.className = "image-select";
+            select.title = "Select image";
+            const checkbox = document.createElement("input");
+            checkbox.type = "checkbox";
+            checkbox.checked = selectedUrls.has(image.url);
+            checkbox.addEventListener("change", () => {
+                if (checkbox.checked) {
+                    selectedUrls.add(image.url);
+                } else {
+                    selectedUrls.delete(image.url);
+                }
+                card.classList.toggle("is-selected", checkbox.checked);
+                updateSelectionUi();
+            });
+            const checkmark = document.createElement("span");
+            checkmark.setAttribute("aria-hidden", "true");
+            select.append(checkbox, checkmark);
+            card.classList.toggle("is-selected", checkbox.checked);
+
+            const previewLink = document.createElement("a");
+            previewLink.href = image.url;
+            previewLink.target = "_blank";
+            previewLink.rel = "noopener noreferrer";
+            previewLink.className = "image-preview";
+
+            const img = document.createElement("img");
+            img.src = image.url;
+            img.alt = image.alt || "Scraped image";
+            img.loading = "lazy";
+            previewLink.append(img);
+
+            const details = document.createElement("div");
+            details.className = "image-details";
+
+            const meta = document.createElement("div");
+            const format = document.createElement("strong");
+            format.textContent = image.format || "UNKNOWN";
+            const size = document.createElement("span");
+            size.textContent = imageSizeLabel(image);
+            meta.append(format, size);
+
+            const actions = document.createElement("div");
+            actions.className = "image-actions";
+            const preview = document.createElement("button");
+            preview.type = "button";
+            preview.textContent = "Preview";
+            preview.addEventListener("click", () => openPreview(image));
+            const copy = document.createElement("button");
+            copy.type = "button";
+            copy.textContent = "Copy";
+            copy.addEventListener("click", async () => {
+                await copyText(image.url);
+                showAlert("Image URL copied.", "success");
+            });
+            const open = document.createElement("a");
+            open.href = image.url;
+            open.target = "_blank";
+            open.rel = "noopener noreferrer";
+            open.textContent = "Open";
+            actions.append(preview, copy, open);
+            details.append(meta, actions);
+
+            const host = document.createElement("p");
+            host.className = "image-host";
+            host.textContent = image.host || "Unknown host";
+
+            const kind = document.createElement("p");
+            kind.className = "image-kind";
+            kind.textContent = image.kind || "image";
+
+            card.append(select, previewLink, details, host, kind);
+            return card;
+        }
+
+        function updateFilterOptions() {
+            const currentFormat = formatFilter.value;
+            const currentHost = hostFilter.value;
+            const formats = new Set();
+            const hosts = new Set();
+
+            for (const image of imagesByUrl.values()) {
+                if (image.format) formats.add(image.format);
+                if (image.host) hosts.add(image.host);
+            }
+
+            formatFilter.replaceChildren(new Option("All formats", ""));
+            for (const format of Array.from(formats).sort()) {
+                formatFilter.append(new Option(format, format));
+            }
+            formatFilter.value = formats.has(currentFormat) ? currentFormat : "";
+
+            hostFilter.replaceChildren(new Option("All hosts", ""));
+            for (const host of Array.from(hosts).sort()) {
+                hostFilter.append(new Option(host, host));
+            }
+            hostFilter.value = hosts.has(currentHost) ? currentHost : "";
+        }
+
+        function getFilteredImages() {
+            const query = gallerySearch.value.trim().toLowerCase();
+            let images = Array.from(imagesByUrl.values());
+
+            if (formatFilter.value) {
+                images = images.filter((image) => image.format === formatFilter.value);
+            }
+
+            if (hostFilter.value) {
+                images = images.filter((image) => image.host === hostFilter.value);
+            }
+
+            if (query) {
+                images = images.filter((image) => {
+                    const searchable = [
+                        image.url,
+                        image.host,
+                        image.format,
+                        image.kind,
+                        image.alt,
+                        imageSizeLabel(image),
+                    ].join(" ").toLowerCase();
+                    return searchable.includes(query);
+                });
+            }
+
+            images.sort((a, b) => {
+                if (sortMode.value === "largest") return imagePixels(b) - imagePixels(a);
+                if (sortMode.value === "smallest") return imagePixels(a) - imagePixels(b);
+                if (sortMode.value === "format") return String(a.format || "").localeCompare(String(b.format || ""));
+                if (sortMode.value === "host") return String(a.host || "").localeCompare(String(b.host || ""));
+                return 0;
+            });
+
+            return images;
+        }
+
+        function getPageSize() {
+            return pageSize.value === "all" ? Infinity : Number(pageSize.value) || 50;
+        }
+
+        function getPageCount() {
+            const size = getPageSize();
+            const count = getFilteredImages().length;
+            if (!count || size === Infinity) return 1;
+            return Math.ceil(count / size);
+        }
+
+        function updatePager(startIndex, visibleCount, filteredTotal) {
+            const total = filteredTotal;
+            const pageCount = getPageCount();
+            currentPage = Math.min(Math.max(currentPage, 1), pageCount);
+
+            prevPage.disabled = !total || currentPage <= 1;
+            nextPage.disabled = !total || currentPage >= pageCount;
+
+            if (!total) {
+                pageInfo.textContent = "No images";
+                return;
+            }
+
+            const first = startIndex + 1;
+            const last = startIndex + visibleCount;
+            const suffix = total === imagesByUrl.size ? "" : ` filtered from ${imagesByUrl.size}`;
+            pageInfo.textContent = `Page ${currentPage} of ${pageCount} - Showing ${first}-${last} of ${total}${suffix}`;
+        }
+
+        function renderCurrentPage() {
+            updateFilterOptions();
+            const images = getFilteredImages();
+            const size = getPageSize();
+            const pageCount = getPageCount();
+            currentPage = Math.min(Math.max(currentPage, 1), pageCount);
+
+            const startIndex = size === Infinity ? 0 : (currentPage - 1) * size;
+            const visibleImages = size === Infinity ? images : images.slice(startIndex, startIndex + size);
+            currentVisibleImages = visibleImages;
+
+            imageGrid.replaceChildren();
+            for (const image of visibleImages) {
+                imageGrid.append(createImageCard(image));
+            }
+
+            emptyState.hidden = imagesByUrl.size > 0;
+            setDownloadEnabled(imagesByUrl.size > 0);
+            updatePager(startIndex, visibleImages.length, images.length);
+            updateSelectionUi();
+        }
+
+        function renderImages(images) {
+            for (const image of images) {
+                if (!image.url || imagesByUrl.has(image.url)) continue;
+                imagesByUrl.set(image.url, image);
+            }
+
+            renderCurrentPage();
+        }
+
+        function renderStats(stats) {
+            const total = stats?.total ?? imagesByUrl.size;
+            totalCount.textContent = total;
+            metricTotal.textContent = total;
+            metricHosts.textContent = stats?.hosts ?? 0;
+            metricFormats.textContent = stats?.formats ?? 0;
+            metricLarge.textContent = stats?.large ?? 0;
+
+            hostList.replaceChildren();
+            for (const item of stats?.top_hosts || []) {
+                const [host, count] = item;
+                const chip = document.createElement("span");
+                chip.append(document.createTextNode(`${host} `));
+                const value = document.createElement("strong");
+                value.textContent = count;
+                chip.append(value);
+                hostList.append(chip);
+            }
+            hostList.hidden = !hostList.children.length;
+        }
+
+        function resetGallery(keepExisting) {
+            if (keepExisting) return;
+            currentPage = 1;
+            imagesByUrl.clear();
+            selectedUrls.clear();
+            renderStats({ total: 0, hosts: 0, formats: 0, large: 0, top_hosts: [] });
+            renderCurrentPage();
+        }
+
+        function updateSelectionUi() {
+            const count = selectedUrls.size;
+            selectionStatus.textContent = `${count} selected`;
+            clearSelectionButton.disabled = count === 0;
+            downloadSelectedButton.disabled = count === 0;
+        }
+
+        function openPreview(image) {
+            previewImage.src = image.url;
+            previewImage.alt = image.alt || imageLabel(image);
+            previewTitle.textContent = imageLabel(image);
+            previewOpen.href = image.url;
+            previewCopy.onclick = async () => {
+                await copyText(image.url);
+                showAlert("Image URL copied.", "success");
+            };
+
+            const rows = [
+                ["URL", image.url],
+                ["Host", image.host || "Unknown"],
+                ["Format", image.format || "UNKNOWN"],
+                ["Size", imageSizeLabel(image)],
+                ["Kind", image.kind || "image"],
+                ["Alt", image.alt || "None"],
+            ];
+            previewMeta.replaceChildren();
+            for (const [label, value] of rows) {
+                const dt = document.createElement("dt");
+                dt.textContent = label;
+                const dd = document.createElement("dd");
+                dd.textContent = value;
+                previewMeta.append(dt, dd);
+            }
+
+            if (typeof previewModal.showModal === "function") {
+                previewModal.showModal();
+            }
+        }
+
+        async function copyText(text) {
+            if (navigator.clipboard?.writeText) {
+                await navigator.clipboard.writeText(text);
+                return;
+            }
+
+            const area = document.createElement("textarea");
+            area.value = text;
+            area.style.position = "fixed";
+            area.style.opacity = "0";
+            document.body.append(area);
+            area.select();
+            document.execCommand("copy");
+            area.remove();
+        }
+
+        pageSize.addEventListener("change", () => {
+            currentPage = 1;
+            renderCurrentPage();
+        });
+
+        gallerySearch.addEventListener("input", () => {
+            currentPage = 1;
+            renderCurrentPage();
+        });
+
+        sortMode.addEventListener("change", () => {
+            currentPage = 1;
+            renderCurrentPage();
+        });
+
+        formatFilter.addEventListener("change", () => {
+            currentPage = 1;
+            renderCurrentPage();
+        });
+
+        hostFilter.addEventListener("change", () => {
+            currentPage = 1;
+            renderCurrentPage();
+        });
+
+        densityMode.addEventListener("change", () => {
+            imageGrid.dataset.density = densityMode.value;
+        });
+
+        selectVisibleButton.addEventListener("click", () => {
+            for (const image of currentVisibleImages) {
+                selectedUrls.add(image.url);
+            }
+            renderCurrentPage();
+        });
+
+        clearSelectionButton.addEventListener("click", () => {
+            selectedUrls.clear();
+            renderCurrentPage();
+        });
+
+        copyUrlsButton.addEventListener("click", async () => {
+            const urls = selectedUrls.size
+                ? Array.from(selectedUrls)
+                : getFilteredImages().map((image) => image.url);
+            if (!urls.length) return;
+
+            await copyText(urls.join("\n"));
+            showAlert(`Copied ${urls.length} URL${urls.length === 1 ? "" : "s"}.`, "success");
+        });
+
+        downloadSelectedButton.addEventListener("click", async () => {
+            if (!selectedUrls.size) return;
+
+            downloadSelectedButton.disabled = true;
+            downloadSelectedButton.textContent = "Preparing...";
+            try {
+                const response = await fetch(form.dataset.downloadSelectedUrl, {
+                    method: "POST",
+                    headers: {
+                        "Accept": "application/zip, application/json",
+                        "Content-Type": "application/json",
+                    },
+                    body: JSON.stringify({ urls: Array.from(selectedUrls) }),
+                });
+
+                if (!response.ok) {
+                    const payload = await response.json().catch(() => ({}));
+                    throw new Error(payload.error || "Could not download selected images.");
+                }
+
+                const blob = await response.blob();
+                const url = URL.createObjectURL(blob);
+                const link = document.createElement("a");
+                link.href = url;
+                link.download = "selected_images.zip";
+                document.body.append(link);
+                link.click();
+                link.remove();
+                URL.revokeObjectURL(url);
+            } catch (error) {
+                showAlert(error.message, "error");
+            } finally {
+                downloadSelectedButton.textContent = "Download selected";
+                updateSelectionUi();
+            }
+        });
+
+        closePreview.addEventListener("click", () => {
+            previewModal.close();
+        });
+
+        previewModal.addEventListener("click", (event) => {
+            if (event.target === previewModal) {
+                previewModal.close();
+            }
+        });
+
+        prevPage.addEventListener("click", () => {
+            currentPage -= 1;
+            renderCurrentPage();
+        });
+
+        nextPage.addEventListener("click", () => {
+            currentPage += 1;
+            renderCurrentPage();
+        });
+
+        async function pollJob(jobId) {
+            const statusUrl = form.dataset.statusUrl.replace("__JOB_ID__", jobId);
+
+            try {
+                const response = await fetch(statusUrl, { headers: { "Accept": "application/json" } });
+                const payload = await response.json();
+
+                if (!response.ok || !payload.ok) {
+                    throw new Error(payload.error || "Could not read scrape status.");
+                }
+
+                renderImages(payload.images || []);
+                renderStats(payload.stats);
+                liveStatus.textContent = payload.message || "Scraping...";
+
+                if (payload.status === "running") {
+                    pollTimer = window.setTimeout(() => pollJob(jobId), 700);
+                    return;
+                }
+
+                setRunning(false);
+                if (payload.status === "error") {
+                    showAlert(payload.error || "Scrape failed.", "error");
+                } else {
+                    showAlert(payload.message || "Scrape finished.", "success");
+                }
+            } catch (error) {
+                setRunning(false);
+                liveStatus.textContent = "Scrape stopped.";
+                showAlert(error.message, "error");
+            }
+        }
+
+        form.addEventListener("submit", async (event) => {
+            event.preventDefault();
+            window.clearTimeout(pollTimer);
+
+            const formData = new FormData(form);
+            resetGallery(formData.get("appendResults") === "on");
+            setRunning(true);
+            liveStatus.textContent = "Starting browser...";
+            alerts.hidden = true;
+
+            try {
+                const response = await fetch(form.action, {
+                    method: "POST",
+                    body: formData,
+                    headers: { "Accept": "application/json" },
+                });
+                const payload = await response.json();
+
+                if (!response.ok || !payload.ok) {
+                    throw new Error(payload.error || "Could not start scrape.");
+                }
+
+                renderImages(payload.images || []);
+                renderStats(payload.stats);
+                pollJob(payload.job_id);
+            } catch (error) {
+                setRunning(false);
+                liveStatus.textContent = "Ready.";
+                showAlert(error.message, "error");
+            }
+        });
+
+        renderImages(parseJsonScript("initialImages", []));
+        renderStats({
+            total: {{ stats.total|tojson }},
+            hosts: {{ stats.hosts|tojson }},
+            formats: {{ stats.formats|tojson }},
+            large: {{ stats.large|tojson }},
+            top_hosts: {{ stats.top_hosts|tojson }},
+        });
+        imageGrid.dataset.density = densityMode.value;
+        updateSelectionUi();
+
+        const activeJobId = parseJsonScript("activeJob", null);
+        if (activeJobId) {
+            setRunning(true);
+            liveStatus.textContent = "Checking running scrape...";
+            pollJob(activeJobId);
+        }
+    </script>
+</body>
+</html>
